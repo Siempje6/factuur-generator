@@ -1,65 +1,163 @@
-import Image from "next/image";
+"use client";
+
+import { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
+import InvoiceForm from "@/components/InvoiceForm";
+import InvoicePreview from "@/components/InvoicePreview";
+import InvoicePDF from "@/components/InvoicePDF";
+import { Invoice } from "@/types/invoice";
+import { pdf } from "@react-pdf/renderer";
+
+const PDFDownloadLinkDynamic = dynamic(
+  () => import("@react-pdf/renderer").then((mod) => mod.PDFDownloadLink),
+  { ssr: false }
+);
+
+function makeInvoiceNumber() {
+  return `INV-${Date.now()}`;
+}
+
+function todayString() {
+  return new Date().toISOString().split("T")[0];
+}
 
 export default function Home() {
+  const [mounted, setMounted] = useState(false);
+  const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [clients, setClients] = useState<any[]>([]);
+  const [products, setProducts] = useState<any[]>([]);
+
+  useEffect(() => {
+    // Initialiseer invoice volledig client-side
+    setInvoice({
+      companyName: "", companyAddress: "", companyEmail: "",
+      companyPhone: "", companyLogo: "", clientName: "",
+      clientAddress: "", clientEmail: "",
+      invoiceNumber: makeInvoiceNumber(),
+      invoiceDate: todayString(),
+      dueDate: "", bankAccount: "", bankName: "",
+      items: [{ description: "", quantity: 1, unitPrice: 0, vatRate: 21 }],
+      discountPercent: 0, notes: "",
+    });
+
+    fetch("/api/company")
+      .then((r) => r.text().then((text) => (text ? JSON.parse(text) : null)))
+      .then((data) => {
+        if (data && data.id) {
+          setInvoice((prev) => prev ? {
+            ...prev,
+            companyName: data.name ?? "",
+            companyAddress: data.address ?? "",
+            companyEmail: data.email ?? "",
+            companyPhone: data.phone ?? "",
+            companyLogo: data.logo ?? "",
+            bankAccount: data.bank ?? "",
+            bankName: data.bankName ?? "",
+          } : prev);
+          if (data.products) setProducts(data.products);
+        }
+      })
+      .catch(() => { });
+
+    fetch("/api/clients").then((r) => r.json()).then(setClients).catch(() => { });
+    setMounted(true);
+  }, []);
+
+  if (!mounted || !invoice) return (
+    <main style={{ minHeight: "100vh", background: "var(--cream)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <p style={{ fontFamily: "'Jost'", fontSize: "11px", letterSpacing: "0.16em", textTransform: "uppercase", color: "var(--light)" }}>
+        Loading...
+      </p>
+    </main>
+  );
+
+  const handleSave = async () => {
+    const subtotal = invoice.items.reduce((s, i) => s + i.quantity * i.unitPrice, 0);
+    const discount = subtotal * (invoice.discountPercent / 100);
+    const vat = invoice.items.reduce((s, i) => s + i.quantity * i.unitPrice * (i.vatRate / 100), 0);
+    const totalAmount = subtotal - discount + vat;
+
+    let client = clients.find((c) => c.email === invoice.clientEmail);
+    if (!client && invoice.clientEmail) {
+      const res = await fetch("/api/clients", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: invoice.clientName, address: invoice.clientAddress, email: invoice.clientEmail }),
+      });
+      client = await res.json();
+      setClients((prev) => [...prev, client]);
+    }
+    if (!client) return alert("Voeg een klant toe");
+
+    await fetch("/api/invoices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...invoice, totalAmount, clientId: client.id }),
+    });
+
+    setSaved(true);
+    setTimeout(() => setSaved(false), 3000);
+  };
+
+  const handleSendEmail = async () => {
+    setSending(true);
+    try {
+      const blob = await pdf(<InvoicePDF invoice={invoice} />).toBlob();
+      const reader = new FileReader();
+      reader.readAsDataURL(blob);
+      reader.onload = async () => {
+        const base64 = (reader.result as string).split(",")[1];
+        await fetch("/api/send-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientEmail: invoice.clientEmail,
+            clientName: invoice.clientName,
+            invoiceNumber: invoice.invoiceNumber,
+            companyName: invoice.companyName,
+            pdfBase64: base64,
+          }),
+        });
+        setSending(false);
+        alert("✓ Factuur verzonden");
+      };
+    } catch {
+      setSending(false);
+      alert("Er ging iets mis");
+    }
+  };
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <main style={{ minHeight: "100vh", background: "var(--cream)", padding: "40px 0" }}>
+      <div style={{
+        maxWidth: "1400px", margin: "0 auto", padding: "0 48px",
+        display: "grid", gridTemplateColumns: "1fr 1fr", gap: "48px", alignItems: "start",
+      }}>
+        <div>
+          <InvoiceForm invoice={invoice} onChange={setInvoice} clients={clients} products={products} />
+          <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginTop: "24px" }}>
+            <button onClick={handleSave} className="btn-primary">
+              {saved ? "Saved ✓" : "Save Invoice"}
+            </button>
+            <PDFDownloadLinkDynamic document={<InvoicePDF invoice={invoice} />} fileName={`${invoice.invoiceNumber}.pdf`}>
+              {({ loading }: { loading: boolean }) => (
+                <button className="btn-secondary">{loading ? "Preparing..." : "Download PDF"}</button>
+              )}
+            </PDFDownloadLinkDynamic>
+            <button onClick={handleSendEmail} disabled={sending} className="btn-secondary" style={{ opacity: sending ? 0.5 : 1 }}>
+              {sending ? "Sending..." : "Send to Client"}
+            </button>
+          </div>
+        </div>
+        <div>
+          <p style={{ fontFamily: "'Jost'", fontSize: "10px", fontWeight: 500, letterSpacing: "0.18em", textTransform: "uppercase", color: "var(--light)", marginBottom: "16px" }}>
+            Preview
           </p>
+          <InvoicePreview invoice={invoice} />
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }
